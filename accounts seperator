@@ -1,0 +1,227 @@
+import os
+import threading
+import time
+import datetime
+import re
+from collections import defaultdict
+from queue import Queue
+
+# === CONFIGURATION ===
+keywords = {
+    "mtacc": "mlbb.txt",
+    "garena": "garena.txt",
+    "mobilelegends.com": "ml.txt",
+    "sso.garena.com": "ssogarena.txt",
+    "authgop.garena.com/universal/oauth": "medium.txt",
+    "authgop": "authgop.txt",
+    "authgop.garena.com/oauth/login": "eliteaccess.txt",
+    "auth.garena.com/ui/login": "hiddenauth.txt",
+    "auth.garena.com/oauth/login": "authpoint.txt",
+    "sso.garena.com/universal/login": "uni.txt",
+    "sso.garena.com/ui/register": "reg.txt",
+    "100082.connect.garena.com": "100082.txt",
+    "gaslite": "gaslite.txt",
+    "100055.connect": "100055.txt",
+    "100080.connect": "100080.txt",
+    "100054.connect": "100054.txt",
+    "100072.connect": "100072.txt",
+}
+USERPASS_FILE = "userpass.txt"
+
+# === COLORS ===
+RED = "\033[91m"
+WHITE = "\033[97m"
+DIM = "\033[2m"
+RESET = "\033[0m"
+BOLD = "\033[1m"
+GREY = "\033[90m"
+CYAN = "\033[96m"
+GREEN = "\033[92m"
+YELLOW = "\033[93m"
+MAGENTA = "\033[95m"
+
+THREADS = 5
+
+# === INPUT / OUTPUT ===
+print(f"""{CYAN}{BOLD}
+╔══════════════════════════════════════╗
+║        𝐈𝐒𝐇𝐈𝐁𝐀 𝐒𝐄𝐏𝐀𝐑𝐀𝐓𝐎𝐑 INPUT                      
+╚══════════════════════════════════════╝
+{RESET}""")
+input_file = input(f"{YELLOW}{BOLD}📂 Enter your dump filename {RESET}(e.g., dump.txt): ").strip()
+
+output_folder = "ISHIBA FOLDERS"
+os.makedirs(output_folder, exist_ok=True)
+
+output_files = {}
+line_count = defaultdict(int)
+userpass_count = 0
+file_handles = {}
+q = Queue(maxsize=10000)
+
+# === CREATE FILES WITH HEADER ===
+def create_file(filename):
+    filepath = os.path.join(output_folder, filename)
+    fp = open(filepath, "w", encoding="utf-8", buffering=65536)
+    fp.write("𝐈𝐒𝐇𝐈𝐁𝐀 𝐒𝐄𝐏𝐀𝐑𝐀𝐓𝐎𝐑\nSaved by @shibbij\n\n")
+    return fp, filepath
+
+for k, fname in keywords.items():
+    output_files[k], file_handles[k] = create_file(fname)
+
+userpass_fp, userpass_path = create_file(USERPASS_FILE)
+
+# === PROGRESS CONFIG ===
+start_time = time.time()
+start_date = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+file_size_bytes = os.path.getsize(input_file)
+file_size_gb = file_size_bytes / (1024 ** 3)
+
+# === PROGRESS BAR ===
+def progress_bar(current, total, length=30):
+    if total == 0:
+        return "[....................]"
+    filled = int(length * current // total)
+    bar = f"{GREEN}{'█' * filled}{RESET}{DIM}{'-' * (length - filled)}{RESET}"
+    return f"[{bar}] {current/total*100:5.1f}%"
+
+def format_eta(elapsed, fpos, fsize):
+    if fpos == 0 or elapsed == 0:
+        return "Calculating..."
+    speed = fpos / elapsed
+    remaining = (fsize - fpos) / speed if speed > 0 else 0
+    eta_time = datetime.datetime.now() + datetime.timedelta(seconds=remaining)
+    return eta_time.strftime("%Y-%m-%d %H:%M:%S")
+
+def format_live_stats(total, elapsed, fpos, fsize):
+    rate = total / elapsed if elapsed > 0 else 0
+    fps = rate / 1000
+    percent = (fpos / fsize * 100) if fsize > 0 else 0
+    eta = format_eta(elapsed, fpos, fsize)
+
+    stats = "\033[H\033[J"
+    stats += f"{CYAN}{BOLD}  𝐈𝐒𝐇𝐈𝐁𝐀 𝐒𝐄𝐏𝐀𝐑𝐀𝐓𝐎𝐑{RESET}\n"
+    stats += f"{GREY}{'-' * 60}{RESET}\n"
+
+    stats += f"{BOLD}FILE        {RESET}: {input_file}\n"
+    stats += f"{BOLD}FILE SIZE   {RESET}: {file_size_gb:.2f} GB\n"
+    stats += f"{BOLD}STARTED AT  {RESET}: {start_date}\n"
+
+    stats += f"{GREY}{'-' * 60}{RESET}\n"
+
+    stats += f"{BOLD}LINES READ  {RESET}: {total:,}\n"
+    stats += f"{BOLD}RATE        {RESET}: {rate:,.0f} lines/sec\n"
+    stats += f"{BOLD}FPS (STYLE) {RESET}: {fps:.2f}k FPS\n"
+    stats += f"{BOLD}ELAPSED     {RESET}: {elapsed:.2f} sec\n"
+    stats += f"{BOLD}USER:PASS   {RESET}: {userpass_count:,}\n"
+    stats += f"{BOLD}PROGRESS    {RESET}: {progress_bar(fpos, fsize)} ({percent:.1f}%)\n"
+    stats += f"{BOLD}ETA FINISH  {RESET}: {eta}\n"
+
+    stats += f"{GREY}{'-' * 60}{RESET}\n"
+    stats += f"{WHITE}🏆 TOP 16 MATCHED KEYWORDS{RESET}\n"
+
+    top = sorted(line_count.items(), key=lambda x: x[1], reverse=True)[:15]
+    for i, (kw, count) in enumerate(top, 1):
+        stats += f"  {i:2}. {kw:<15}: {count:,}\n"
+
+    stats += f"{GREY}{'-' * 60}{RESET}\n"
+    stats += f"{BOLD}STATUS      {RESET}: [Processing... please wait]\n"
+
+    return stats
+
+# === WORKER ===
+def worker():
+    global userpass_count
+    while True:
+        line = q.get()
+        if line is None:
+            break
+        lcline = line.strip().lower()
+
+        if re.match(r"^[^:@\s]+:[^:@\s]+$", line.strip()):
+            userpass_fp.write(line)
+            userpass_count += 1
+
+        for kw in keywords:
+            if kw in lcline:
+                output_files[kw].write(line)
+                line_count[kw] += 1
+
+        q.task_done()
+
+threads = [threading.Thread(target=worker, daemon=True) for _ in range(THREADS)]
+for t in threads:
+    t.start()
+
+# === MAIN LOOP ===
+total = 0
+try:
+    with open(input_file, "r", encoding="utf-8", errors="ignore") as f:
+        while True:
+            line = f.readline()
+            if not line:
+                break
+            total += 1
+            q.put(line)
+
+            if total % 10000 == 0:
+                elapsed = time.time() - start_time
+                fpos = f.tell()
+                print(format_live_stats(total, elapsed, fpos, file_size_bytes), end="\r")
+
+    q.join()
+
+finally:
+    for _ in threads:
+        q.put(None)
+    for t in threads:
+        t.join()
+    for fp in output_files.values():
+        fp.close()
+    userpass_fp.close()
+
+    # === ADD FOOTERS TO EACH FILE ===
+    for kw, filepath in file_handles.items():
+        count = line_count.get(kw, 0)
+        with open(filepath, "a", encoding="utf-8") as f:
+            f.write(f"\n{'─'*40}\n")
+            f.write(f"Total Saved: {count}\n")
+            f.write("User: @shibbij\n")
+            f.write("Credits: ᴜsʜɪʙᴀ\n")
+            f.write("Source Updated by: @shibbij\n")
+
+    with open(userpass_path, "a", encoding="utf-8") as f:
+        f.write(f"\n{'─'*40}\n")
+        f.write(f"Total Saved: {userpass_count}\n")
+        f.write("User: @shibbij\n")
+        f.write("Credits: ᴜsʜɪʙᴀ\n")
+        f.write("Source Updated by: @shibbij\n")
+
+elapsed = time.time() - start_time
+rate = total / elapsed if elapsed > 0 else 0
+fps = rate / 1000
+completion = 100.0
+
+# === FINAL SUMMARY ===
+print(f"""\n\n{MAGENTA}{BOLD}╔══════════════════════════════════════════════╗
+║                🚀 FINAL SUMMARY 🚀                
+╚══════════════════════════════════════════════╝{RESET}
+{CYAN}{'-'*60}{RESET}
+{GREEN}{BOLD}📅 Date       {RESET}: {datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+{GREEN}{BOLD}📂 File       {RESET}: {input_file}
+{GREEN}{BOLD}💾 File Size  {RESET}: {file_size_gb:.2f} GB
+{GREEN}{BOLD}📊 Lines Read {RESET}: {total:,}
+{GREEN}{BOLD}⏱ Duration   {RESET}: {elapsed:.2f} sec
+{GREEN}{BOLD}⚡ Rate       {RESET}: {rate:,.0f} lines/sec
+{GREEN}{BOLD}🎮 FPS-style  {RESET}: {fps:.2f}k FPS
+{GREEN}{BOLD}🔑 User:Pass  {RESET}: {userpass_count:,}
+{GREEN}{BOLD}✅ Completion {RESET}: {completion:.1f}%
+{CYAN}{'-'*60}{RESET}
+{WHITE}🏆 TOP 15 MATCHED KEYWORDS{RESET}""")
+
+for i, (kw, count) in enumerate(sorted(line_count.items(), key=lambda x: x[1], reverse=True)[:15], 1):
+    print(f"  {i:2}. {kw:<15}: {count:,}")
+
+print(f"\n{YELLOW}{BOLD}📂 All outputs saved in folder:{RESET} {output_folder}")
+print(f"{WHITE}👤 User: @shibbij | Credit: ᴜsʜɪʙᴀ")
+print(f"🔧 Updated Source by: @shibbij{RESET}")
